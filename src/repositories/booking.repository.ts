@@ -1,5 +1,7 @@
-import { Prisma } from "../generated/prisma/client";
+import { Prisma, IdempotencyKey } from "../generated/prisma/client";
 import prismaClient from "../prisma/client";
+import { validate as isValidUUID } from "uuid";
+import { BadRequestError, NotFoundError } from "../utils/errors/app.error";
 async function createBooking(bookingInput: Prisma.BookingCreateInput) {
   const booking = await prismaClient.booking.create({
     data: bookingInput,
@@ -12,11 +14,20 @@ async function createIdempotencyKey(key: string, bookingId: number) {
   });
   return idempotencyKey;
 }
-async function getIdempotencyKey(key: string) {
-  const idempotencyKey = await prismaClient.idempotencyKey.findUnique({
-    where: { idemKey: key },
-  });
-  return idempotencyKey;
+async function getIdempotencyKeyWithLock(
+  tx: Prisma.TransactionClient,
+  key: string,
+) {
+  if (!isValidUUID(key)) {
+    throw new BadRequestError("Invalid Idempotency key format");
+  }
+  const idempotencyKey: Array<IdempotencyKey> =
+    await tx.$queryRaw`SELECT * FROM IdempotencyKey WHERE idemKey = ${key} FOR UPDATE;`;
+  console.log("Idempotency key with lock: ", idempotencyKey);
+  if (!idempotencyKey || idempotencyKey.length == 0) {
+    throw new NotFoundError("Idempotency key not found");
+  }
+  return idempotencyKey[0];
 }
 async function getBookingById(bookingId: number) {
   const booking = await prismaClient.booking.findUnique({
@@ -27,8 +38,8 @@ async function getBookingById(bookingId: number) {
 
   return booking;
 }
-async function confirmBooking(bookingId: number) {
-  const booking = await prismaClient.booking.update({
+async function confirmBooking(tx: Prisma.TransactionClient, bookingId: number) {
+  const booking = await tx.booking.update({
     where: {
       id: bookingId,
     },
@@ -50,8 +61,11 @@ async function cancelBooking(bookingId: number) {
   return booking;
 }
 
-async function finalizeIdempotencyKey(key: string) {
-  const idempotencyKey = await prismaClient.idempotencyKey.update({
+async function finalizeIdempotencyKey(
+  tx: Prisma.TransactionClient,
+  key: string,
+) {
+  const idempotencyKey = await tx.idempotencyKey.update({
     where: {
       idemKey: key,
     },
@@ -66,7 +80,7 @@ async function finalizeIdempotencyKey(key: string) {
 export default {
   createBooking,
   createIdempotencyKey,
-  getIdempotencyKey,
+  getIdempotencyKeyWithLock,
   getBookingById,
   confirmBooking,
   finalizeIdempotencyKey,

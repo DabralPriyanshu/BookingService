@@ -1,3 +1,4 @@
+import prismaClient from "../prisma/client";
 import { CreateBookingDTO } from "../dto/booking.dto";
 import bookingRepository from "../repositories/booking.repository";
 import { BadRequestError, NotFoundError } from "../utils/errors/app.error";
@@ -15,19 +16,23 @@ async function createBooking(createBookingDTO: CreateBookingDTO) {
   return { bookingId: booking.id, idempotencyKey: idempotencyKey };
 }
 async function confirmBooking(idempotencyKey: string) {
-  const idempotencyKeyData =
-    await bookingRepository.getIdempotencyKey(idempotencyKey);
-  if (!idempotencyKeyData) {
-    throw new NotFoundError("Idempotency key not found");
-  }
-  if (idempotencyKeyData.finalized) {
-    throw new BadRequestError("Idempotency key already finalized");
-  }
-  const booking = await bookingRepository.confirmBooking(
-    idempotencyKeyData.bookingId,
-  );
-  await bookingRepository.finalizeIdempotencyKey(idempotencyKey);
-  return booking;
+  //transaction all thr request are bundled as a transaction
+  return await prismaClient.$transaction(async (tx) => {
+    const idempotencyKeyData =
+      await bookingRepository.getIdempotencyKeyWithLock(tx, idempotencyKey);
+    if (!idempotencyKeyData || !idempotencyKeyData.bookingId) {
+      throw new NotFoundError("Idempotency key not found");
+    }
+    if (idempotencyKeyData.finalized) {
+      throw new BadRequestError("Idempotency key already finalized");
+    }
+    const booking = await bookingRepository.confirmBooking(
+      tx,
+      idempotencyKeyData.bookingId,
+    );
+    await bookingRepository.finalizeIdempotencyKey(tx, idempotencyKey);
+    return booking;
+  });
 }
 export default {
   createBooking,
